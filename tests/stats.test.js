@@ -175,14 +175,14 @@ test('a block adds up its weeks, and each max runs from the start through the te
   Object.assign(day(b, 7, 'Tuesday'), { reps: [1, 1, 0], weights: [null, null, 420], date: '2026-12-22' });
   Object.assign(day(b, 7, 'Monday'), { reps: [1, null, null], date: '2026-12-21' }); // the second and third not judged
   const sum = blockSummary(state, 0);
-  assert.deepEqual(sum.weeks.map((w) => w.volume), [3960, 0, 4800, 0, 0, 3960, 0, 355 + 375 + 285]);
+  assert.deepEqual(sum.weeks.map((w) => w.volume), [3960, 0, 4800, 0, 0, 3960, 0, 350 + 370 + 285]);
   assert.deepEqual({ ...sum, weeks: undefined }, {
-    from: '2026-11-02', to: '2026-12-22', weeks: undefined, sets: 16, volume: 13735, ms: 0, timed: 0, bests: 0, extrasDone: 0, extrasDue: 0,
+    from: '2026-11-02', to: '2026-12-22', weeks: undefined, sets: 16, volume: 13725, ms: 0, timed: 0, bests: 0, extrasDone: 0, extrasDue: 0,
   });
   const squat = maxPath(state, 0, 'squat');
   assert.deepEqual([squat.start, squat.wave], [385, 390]);
   assert.deepEqual(squat.tests.map((t) => [t.week, t.weight, t.reps]), [[2, 320, 7], [5, 330, 6]]);
-  assert.deepEqual(squat.attempts, [{ attempt: 0, weight: 355, good: true }, { attempt: 1, weight: 375, good: true }, { attempt: 2, weight: 420, good: false }]);
+  assert.deepEqual(squat.attempts, [{ attempt: 0, weight: 350, good: true }, { attempt: 1, weight: 370, good: true }, { attempt: 2, weight: 420, good: false }]);
   assert.deepEqual(maxPath(state, 0, 'bench'), { start: 315, wave: 315, tests: [], attempts: [{ attempt: 0, weight: 285, good: true }] });
   day(b, 7, 'Wednesday').skipped = true;
   assert.deepEqual(maxPath(state, 0, 'deadlift').attempts, []);

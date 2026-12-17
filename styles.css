@@ -1080,6 +1080,23 @@ legend.setting-title + * {
   box-shadow: 0 0 18px 2px rgba(224, 72, 62, 0.35);
 }
 
+/* A taper day's heavy single: first of the lift's buttons, its weight under it, a rule before the work sets. */
+.single-set {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: 4px;
+  padding-right: 12px;
+  border-right: 1px solid var(--line);
+}
+
+.single-weight {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 .set sup {
   position: absolute;
   top: -7px;
@@ -1489,6 +1506,42 @@ legend.setting-title + * {
   color: var(--muted);
   font-size: 14px;
   font-variant-numeric: tabular-nums;
+}
+
+/* Under a finished accessory: where next time starts, and a button to set your own. */
+.next-time {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 2px 14px;
+  margin-top: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.next-time-text {
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.next-time-label {
+  margin-right: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+/* An open superset: how it's done, and Separate to split it. */
+.superset-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 2px 14px;
 }
 
 /* The end of a finished day: what was lifted, and any new bests. */

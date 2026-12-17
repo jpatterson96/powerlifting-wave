@@ -5,7 +5,7 @@ import {
   warmups, REMAX_RAMP, estimateMax, adjustMax, weekMax, attemptWeight, setWeight, singleWeight, restSeconds, newBlock,
   setFinish, finishFor, sessionStatus, weekProgress, nextSession, currentWeek, weekToRepeat, resetWeek, clearDay, longBreak,
   restartBlock, evaluateLift, liftHistory, maxChanges, liftRecord, totalHistory, convertState, isValidState, upgrade, emptyState,
-  dayPct, heatOf, liftPath, weekHeat,
+  dayPct, heatOf, liftPath, weekHeat, trueMax, attemptBase, liftSingles, touched,
 } from '../logic.js';
 
 const MAX = { squat: 405, bench: 285, deadlift: 495 };
@@ -266,18 +266,63 @@ test('records are lifts: earlier maxes, the first maxes entered and good re-max 
   ]);
 });
 
-test('re-max attempts build from the week 6 estimate and can be changed', () => {
+test('re-max attempts build from the true max, whatever the test sets say, and can be changed', () => {
   const b = newBlock({ squat: 385, bench: 315, deadlift: 455 }, '2026-11-02');
-  assert.deepEqual([0, 1, 2].map((a) => attemptWeight(b, 'squat', a, LB)), [350, 370, 395]);
-  assert.deepEqual([0, 1, 2].map((a) => attemptWeight(b, 'bench', a, LB)), [285, 300, 320]);
+  const state = { ...LB, blocks: [b], pastMaxes: [{ date: '2020-08-30', lift: 'squat', value: 365 }] };
+  assert.deepEqual([0, 1, 2].map((a) => attemptWeight(b, 'squat', a, state)), [350, 370, 395]);
+  assert.deepEqual([0, 1, 2].map((a) => attemptWeight(b, 'bench', a, state)), [285, 300, 320]);
+  assert.deepEqual(trueMax(state, 'squat', b), { value: 385, date: '2026-11-02', kind: 'start' });
   // Built from the max, attempts ignore a training max: the point is to test the real one.
-  assert.equal(attemptWeight(b, 'squat', 0, { ...LB, trainingMax: true }), 350);
-  base(b, SECOND_TEST, 'squat').reps = [2, 2, 2, 8]; // 325 x 8: estimate 407.6
-  assert.deepEqual([0, 1, 2].map((a) => attemptWeight(b, 'squat', a, LB)), [370, 390, 415]);
+  assert.equal(attemptWeight(b, 'squat', 0, { ...state, trainingMax: true }), 350);
+  // A week 6 test set doesn't move them, down or up.
+  base(b, SECOND_TEST, 'squat').reps = [2, 2, 2, 3]; // 330 x 3: estimate 357
+  assert.deepEqual([0, 1, 2].map((a) => attemptWeight(b, 'squat', a, state)), [350, 370, 395]);
+  base(b, SECOND_TEST, 'squat').reps = [2, 2, 2, 8]; // 330 x 8: estimate 414
+  assert.deepEqual([0, 1, 2].map((a) => attemptWeight(b, 'squat', a, state)), [350, 370, 395]);
+  // The block's own attempts don't move the ones still to come, even a new record.
   const tue = b.log[7][1];
   tue.weights[2] = 400;
-  assert.equal(setWeight(b, tue, 7, 2, LB), 400);
+  tue.reps = [1, 1, 1];
+  assert.equal(setWeight(b, tue, 7, 2, state), 400);
+  assert.equal(setWeight(b, tue, 7, 1, state), 370);
+  // The next re-max builds from that record.
+  const next = newBlock({ squat: 400, bench: 315, deadlift: 455 }, '2027-01-04');
+  state.blocks.push(next);
+  assert.equal(attemptBase(next, 'squat', state), 400);
+  assert.equal(attemptBase(next, 'bench', state), 315);
+  // Outside the log, a block builds from its own max.
+  assert.equal(attemptBase(newBlock({ squat: 300, bench: 200, deadlift: 400 }, '2026-11-02'), 'squat', state), 300);
   assert.equal(ATTEMPTS.length, 3);
+});
+
+test("the taper's heavy single is logged on its own and comes off the warm-up of older logs", () => {
+  const b = newBlock({ squat: 385, bench: 315, deadlift: 455 }, '2026-11-02');
+  const state = { ...LB, blocks: [b] };
+  const mon = b.log[6][0];
+  assert.equal(singleWeight(b, mon, 6, state), 285); // 90% of 315
+  assert.equal(sessionStatus(mon), 'todo');
+  mon.single = { reps: 1, weight: 290, at: '2026-12-14T17:46:36.758Z' };
+  assert.equal(singleWeight(b, mon, 6, state), 290); // what was lifted
+  assert.equal(sessionStatus(mon), 'started');
+  assert.equal(touched(mon), true);
+  mon.reps = [2, 2];
+  assert.equal(sessionStatus(mon), 'done');
+  // An older log ticked the single as the warm-up's last step: bar, 4 ramp steps, then the single.
+  const tue = b.log[6][1];
+  tue.warmups = ['2026-12-15T17:10:25.319Z', null, '2026-12-15T17:10:26.307Z', '2026-12-15T17:11:44.756Z', '2026-12-15T17:14:28.133Z', '2026-12-15T17:16:53.227Z'];
+  const wed = b.log[6][2];
+  wed.warmups = ['2026-12-16T17:38:18.872Z', '2026-12-16T17:38:19.575Z']; // stopped before the single
+  const thu = b.log[6][3];
+  thu.warmups = ['2026-12-17T17:00:00.000Z', null, null, null, null, '2026-12-17T17:09:00.000Z']; // no single on Thursdays
+  assert.equal(liftSingles(state), true);
+  assert.deepEqual(tue.single, { reps: 1, weight: 345, at: '2026-12-15T17:16:53.227Z' }); // 90% of 385
+  assert.equal(tue.warmups.length, 5);
+  assert.equal(wed.single, undefined);
+  assert.equal(wed.warmups.length, 2);
+  assert.equal(thu.single, undefined);
+  assert.equal(thu.warmups.length, 6);
+  assert.equal(liftSingles(state), false); // once only
+  assert.equal(mon.single.weight, 290); // a single already logged stays
 });
 
 test('rest depends on the lift and the load, and is longest before tests and attempts', () => {

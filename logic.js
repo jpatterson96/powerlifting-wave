@@ -158,11 +158,13 @@ const byDate = (a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
 
 // Every max lift of one kind, oldest first, with the day it was done: maxes from before the app, the max the
 // first block started from (the one the lifter typed in) and good re-max attempts. A later block starts from
-// the review's number, which may be an estimate, and test-set estimates aren't lifts either.
-export function maxLifts(state, liftId) {
+// the review's number, which may be an estimate, and test-set estimates aren't lifts either. `until` leaves out
+// the re-max attempts of that block and every block after it.
+export function maxLifts(state, liftId, until = Infinity) {
   const lifts = (state.pastMaxes ?? []).filter((p) => p.lift === liftId).map((p) => ({ value: p.value, date: p.date, kind: 'past' }));
   state.blocks.forEach((b, i) => {
     if (i === 0) lifts.push({ value: b.max[liftId], date: b.maxDates?.[liftId] ?? b.started, kind: 'start' });
+    if (i >= until) return;
     for (const s of b.log[FINISH_WEEK]) {
       if (s.lift !== liftId || s.kind !== 'max' || s.skipped) continue;
       s.reps.forEach((r, a) => {
@@ -204,10 +206,20 @@ export function totalHistory(state) {
   return out;
 }
 
-// Re-max attempts build from the week 6 estimate when there is one, else the second-wave max. The real
-// max either way, even with a training max on: the point is to test it.
+// The lift's true max going into a block's re-max: the heaviest single completed before it (maxLifts), with the
+// day it was done. Test sets never move it. Null when nothing is on record, as for a block outside the log.
+export function trueMax(state, liftId, block) {
+  const at = state.blocks?.indexOf(block) ?? -1;
+  if (at === -1) return null;
+  const lifts = maxLifts(state, liftId, at);
+  if (!lifts.length) return null;
+  return lifts.reduce((best, l) => (l.value > best.value ? l : best));
+}
+
+// Re-max attempts build from the true max, never from a test set's estimate, so a test can't lower them, and not
+// from a training max either: the point is to test the real one. Each attempt can still be changed on the day.
 export function attemptBase(block, liftId, state) {
-  return testResult(block, liftId, SECOND_TEST, state)?.estimate ?? weekMax(block, liftId, SECOND_TEST, state);
+  return trueMax(state, liftId, block)?.value ?? block.max[liftId];
 }
 
 export function attemptWeight(block, liftId, attempt, state) {
@@ -221,10 +233,36 @@ export function setWeight(block, session, week, set, state) {
   return session.weight ?? targetWeight(max, session.kind, week, state.round);
 }
 
-// The taper week's heavy single on the template days, done before its sets.
+// The taper week's heavy single on the template days, done before its sets: what it was lifted with once logged
+// (`session.single` { reps, weight, at }, reps 1 for a good single and 0 for a miss), else its share of the max.
 export function singleWeight(block, session, week, state) {
   const { single } = prescription(session.kind, week);
-  return single ? roundTo(workingMax(weekMax(block, session.lift, week, state), state) * single, state.round) : null;
+  if (!single) return null;
+  return session.single?.weight ?? roundTo(workingMax(weekMax(block, session.lift, week, state), state) * single, state.round);
+}
+
+// The heavy single used to be the warm-up's last step, ticked off like the others. A day whose last tick was on
+// that step gets it as a logged single instead (at the weight it would have been), and the step comes off the
+// warm-up. Days with the single logged already, or no tick on it, are left alone. True when anything moved.
+export function liftSingles(state) {
+  let moved = false;
+  for (const b of state.blocks ?? []) {
+    b.log.forEach((sessions, week) => {
+      for (const s of sessions) {
+        const single = singleWeight(b, s, week, state);
+        if (single === null || s.single || !Array.isArray(s.warmups)) continue;
+        const work = workingMax(weekMax(b, s.lift, week, state), state);
+        const steps = 1 + warmups(work, single, state.unit, state.round).length;
+        if (s.warmups.length !== steps + 1) continue;
+        const at = s.warmups[steps];
+        s.warmups = s.warmups.slice(0, steps);
+        if (s.warmups.every((t) => t === null)) delete s.warmups;
+        if (at) s.single = { reps: 1, weight: single, at };
+        moved = true;
+      }
+    });
+  }
+  return moved;
 }
 
 // How hard a day is planned: the heaviest share of the max it asks for. The last set's %, the taper's heavy single,
@@ -345,9 +383,10 @@ export function newBlock(max, started, finish = 'remax') {
   };
 }
 
-// Anything done on a day: a skip, a rep, a weight changed, or an accessory skipped or logged.
+// Anything done on a day: a skip, a rep, the taper's heavy single, a weight changed, or an accessory skipped or logged.
 export const touched = (session) => session.skipped || session.reps.some((r) => r !== null) || session.weight !== null ||
-  Boolean(session.weights?.some((w) => w !== null)) || Boolean(session.extras?.some((x) => x.skipped || x.sets.some(Boolean)));
+  Boolean(session.single) || Boolean(session.weights?.some((w) => w !== null)) ||
+  Boolean(session.extras?.some((x) => x.skipped || x.sets.some(Boolean)));
 
 // Switches week 8 between a re-max and a deload; only before anything in it is logged.
 export function setFinish(block, finish) {
@@ -358,11 +397,12 @@ export function setFinish(block, finish) {
   return true;
 }
 
+// The taper's heavy single doesn't decide whether a day is done, as the work sets do, but it does start it.
 export function sessionStatus(session) {
   if (session.skipped) return 'skipped';
   const logged = session.reps.filter((r) => r !== null).length;
   if (logged === session.reps.length) return 'done';
-  return logged ? 'started' : 'todo';
+  return logged || session.single ? 'started' : 'todo';
 }
 
 const settled = (session) => ['done', 'skipped'].includes(sessionStatus(session));

@@ -4,12 +4,12 @@ import {
   singleWeight, restSeconds, platesPerSide, warmups, emptyState, newBlock, finishFor, setFinish, sessionStatus,
   weekProgress, nextSession, currentWeek, weekToRepeat, resetWeek, clearDay, longBreak, restartBlock, evaluateLift, liftHistory,
   maxChanges, liftRecord, convertState, upgrade, PLATES, plateSizes, weekdayOf, dueSession, missedSessions,
-  touched, testResult, dayPct, heatOf, liftPath, weekHeat,
+  touched, testResult, dayPct, heatOf, liftPath, weekHeat, trueMax, liftSingles,
 } from './logic.js';
 import {
   WEEKDAYS, EXTRA_DEFAULTS, EXTRA_STEP, LOADS, PLATE, SMALL_PLATES, isCounted, countedPlates, weightOf, loadOf, PLATES_UP_TO, GUESSED_STEP, looksCounted, countInPlates, isLightWeek, plannedSets, newExercise,
   dayExtras, dayGroups, exercisesByDay, moveExercise, learnOrder, setLink, supersetOrder, entryOf, ensureEntry, finishExtras, exerciseHistory, earlierTimes, isNewBest, defaultVariant,
-  suggestion, sessionBest, records, muscleSets, workoutTime, timedSessions, partTimes, logBodyweight, cleanExtras,
+  suggestion, nextPlan, sessionBest, records, muscleSets, workoutTime, timedSessions, partTimes, logBodyweight, cleanExtras,
   DAY_KINDS, muscleOutlook, skipConcern, dropOffers, isPaused, pausedOn,
 } from './extras.js';
 import { MUSCLES, LIFT_MUSCLES, ALSO_MAX, guessMuscles, cleanAlso, creditsOf } from './muscles.js';
@@ -27,7 +27,7 @@ import {
 
 const KEY = 'powerlifting-wave';
 // The version running: the cache name in sw.js, bumped with it every release (a test checks they match).
-const VERSION = 'wave-v33';
+const VERSION = 'wave-v34';
 const view = document.getElementById('view');
 const tabs = document.getElementById('tabs');
 const toastEl = document.getElementById('toast');
@@ -71,9 +71,13 @@ const PLATE_STYLE = {
 };
 
 // Brings saved data of any version up to date; accessory data that doesn't check out is dropped, not the log.
+// The taper's heavy single moves off the warm-up onto the lift's own buttons (logic.js liftSingles).
 function upgradeAll(data) {
   const s = upgrade(data);
-  return s && cleanExtras(s);
+  if (!s) return s;
+  cleanExtras(s);
+  liftSingles(s);
+  return s;
 }
 
 function load() {
@@ -472,8 +476,8 @@ function weekNote(b, week) {
   }
   if (week === FIRST_TEST) return `Heavy peak. ${TEST_CUE} It sets your max for weeks 4–8.`;
   if (week === FIRST_TEST + 3) {
-    const next = b.finish === 'remax' ? 'your re-max attempts in week 8' : 'your next block’s max';
-    return `The heaviest week. ${TEST_CUE} It sets ${next}.`;
+    const next = b.finish === 'remax' ? 'checks your max before week 8 (the re-max builds from your true max either way)' : 'sets your next block’s max';
+    return `The heaviest week. ${TEST_CUE} It ${next}.`;
   }
   if (week === FINISH_WEEK - 1) {
     return 'Less work at the same weights, so you’re fresh for week 8. Monday to Wednesday start with one heavy single, then two easy doubles. Thursday and Friday, move the bar fast.';
@@ -650,7 +654,7 @@ function weekWatch(b, week) {
     notes.push({ title: 'Maxes for weeks 4–8', text: `${capital(said.join(', '))}.` });
   } else if (week === SECOND_TEST && tested.length) {
     const said = tested.map(({ l, t }) => `${l.short.toLowerCase()} ${fmt(Math.round(t.estimate))}`);
-    notes.push({ title: 'Week 6 estimates', text: `${capital(said.join(', '))}. ${b.finish === 'remax' ? 'Your re-max attempts build from them.' : 'They set next block’s maxes.'}` });
+    notes.push({ title: 'Week 6 estimates', text: `${capital(said.join(', '))}. ${b.finish === 'remax' ? 'Your re-max attempts still build from your true maxes.' : 'They set next block’s maxes.'}` });
   }
   return notes.map((n) => `<p class="recap-watch${n.down ? ' is-down' : ''}"><strong>${n.title}</strong><span>${n.text}</span></p>`).join('');
 }
@@ -811,14 +815,16 @@ function sessionBody(b, session, i) {
   const work = workingMax(max, state);
   const target = targetWeight(work, session.kind, ui.week, state.round);
   const shown = session.weight ?? target;
+  // A taper day's heavy single is the first of the lift's buttons, so the warm-up builds up to it and stops short.
   const single = singleWeight(b, session, ui.week, state);
-  const ramp = [...warmups(work, single ?? shown, state.unit, state.round), ...(single ? [{ weight: single, reps: '1', single: true }] : [])];
+  const ramp = warmups(work, single ?? shown, state.unit, state.round);
+  const loading = singleDue(session) ? single : shown;
   const moved = max - b.max[lift.id];
   const tested = moved && ui.week >= WAVE_TWO ? maxSince(maxChanges(state, lift.id), state.blocks.length - 1, ui.week).date : null;
   const movedNote = moved && ui.week >= WAVE_TWO
     ? `<p class="hint">${moved > 0 ? 'Up' : 'Down'} ${fmt(Math.abs(moved))} from ${fmt(b.max[lift.id])} after your week 3 test set${tested ? ` on ${shortDate(tested)}` : ''}.</p>` : '';
   return `<div class="session-body">
-    <p class="lift-scheme">${p.sets} × ${p.reps} at ${tidy(p.pct * 100)}% of ${fmt(work)}${state.trainingMax ? ' (training max)' : ''}. Rest ${restText(restSeconds(session, ui.week, 1))} between sets.</p>
+    <p class="lift-scheme">${single ? `One heavy single at ${tidy(p.single * 100)}%, ${fmt(single)}, then ` : ''}${p.sets} × ${p.reps} at ${tidy(p.pct * 100)}% of ${fmt(work)}${state.trainingMax ? ' (training max)' : ''}. Rest ${restText(restSeconds(session, ui.week, 1))} between sets.</p>
     ${movedNote}
     <div class="lift-top">
       <button class="lift-weight" data-action="weight" data-index="${i}" data-key="weight-${i}"
@@ -828,10 +834,11 @@ function sessionBody(b, session, i) {
       ${liftGraph(b, session, i)}
     </div>
     ${session.weight !== null && session.weight !== target ? `<p class="lift-target">Target is ${fmt(target)}</p>` : ''}
-    ${barbell(shown)}
-    ${warmupList(session, i, ramp, single ? `The last is one heavy single at ${tidy(p.single * 100)}%. Rest ${SINGLE_REST / 60} minutes after it, before your sets.` : '')}
+    ${barbell(loading, loading === shown ? undefined : 'Single')}
+    ${warmupList(session, i, ramp, single ? `Then the heavy single, the first button below. Rest ${SINGLE_REST / 60} minutes after it, before your sets.` : '')}
     ${isHeavyDay(session) ? '<p class="hint">Heavy day: stop each set with 2–4 reps left in the tank.</p>' : ''}
     <div class="sets" role="group" aria-label="${lift.name} sets">
+      ${single ? singleLight(session, i, single) : ''}
       ${session.reps.map((r, s) => setLight(session, i, s, r)).join('')}
     </div>
     ${testGuide(session)}
@@ -849,16 +856,16 @@ function barPlates(weight) {
   return `${plates.map(fmt).join(' + ')}${made === weight ? '' : ` (${fmt(made)})`}`;
 }
 
-// The warm-up as steps to tick off, each with the plates a side: the empty bar, then `ramp` ({ weight, reps },
-// a taper day's heavy single marked `single`). A tick is kept in session.warmups by step; the first tick of the
-// day starts the workout clock, and the last step's starts the rest before the first work set.
+// The warm-up as steps to tick off, each with the plates a side: the empty bar, then `ramp` ({ weight, reps }).
+// A tick is kept in session.warmups by step; the first tick of the day starts the workout clock, and the last
+// step's starts the rest before the first work set (or a taper day's heavy single).
 function warmupList(session, i, ramp, note) {
   const steps = [{ weight: BAR[state.unit], reps: '5–10' }, ...ramp];
   const rows = steps.map((s, k) => {
     const done = Boolean(session.warmups?.[k]);
     return `<li><button class="warm-step${done ? ' is-done' : ''}" data-action="warmup" data-index="${i}" data-step="${k}"${k === steps.length - 1 ? ' data-last' : ''} data-key="warm-${i}-${k}" aria-pressed="${done}">
       <i class="warm-tick" aria-hidden="true"></i>
-      <span class="warm-load">${fmt(s.weight)} × ${s.reps}${s.single ? ' <small>single</small>' : ''}</span>
+      <span class="warm-load">${fmt(s.weight)} × ${s.reps}</span>
       <span class="warm-plates">${barPlates(s.weight)}</span>
     </button></li>`;
   }).join('');
@@ -869,15 +876,61 @@ function warmupList(session, i, ramp, note) {
   </section>`;
 }
 
-// Rest after the last warm-up: what the first work set or attempt gets, or SINGLE_REST after a taper day's heavy
-// single.
+// A taper day's heavy single (logic.js singleWeight) is still to do: nothing logged on the lift yet. Once a work set
+// is logged it's passed over, so it never stands in front of the sets.
+const singleDue = (session) => !session.skipped && !session.single && session.reps.every((r) => r === null) &&
+  singleWeight(block(), session, ui.week, state) !== null;
+
+// Rest after the heavy single, before the first work set.
 const SINGLE_REST = 180;
-const warmupRest = (session) => (session.kind !== 'max' && singleWeight(block(), session, ui.week, state)
-  ? SINGLE_REST : restSeconds(session, ui.week, 0));
+
+// "Next: heavy single, 410 lb"; `named` puts the lift first, for the workout pane.
+const singleLabel = (session, named = false) =>
+  `Next: ${named ? `${liftOf(session).name}, ` : ''}heavy single, ${fmt(singleWeight(block(), session, ui.week, state))} ${state.unit}`;
+
+// The rest after the last warm-up and what it's before: the heavy single when it's due, else the first work set or
+// attempt, which get their own rest.
+const warmupRest = (session) => ({
+  seconds: restSeconds(session, ui.week, 0),
+  label: singleDue(session) ? singleLabel(session) : nextLabel(session, 0),
+});
+
+// The heavy single's button, first of the lift's, with its weight under it: white once it went, red for a miss.
+function singleLight(session, index, weight) {
+  const s = session.single;
+  const [cls, text, label] = !s ? ['set is-heavy', '1', 'not logged']
+    : s.reps === 1 ? ['set is-heavy is-good', '1', 'good'] : ['set is-heavy is-short', '0', 'missed'];
+  return `<span class="single-set">
+    <button class="${cls}" data-action="single" data-index="${index}" data-key="single-${index}"
+      aria-label="Heavy single, ${fmt(weight)} ${state.unit}, ${label}">${text}</button>
+    <span class="single-weight">${fmt(weight)}</span>
+  </span>`;
+}
+
+// Logs the heavy single (1 good, 0 missed, null clears it) at its weight, kept so a later change to the max never
+// rewrites it. A fresh one starts SINGLE_REST before the first work set still to do.
+function logSingle(session, reps) {
+  if (reps === null) {
+    delete session.single;
+    save();
+    return;
+  }
+  const fresh = !session.single;
+  const weight = singleWeight(block(), session, ui.week, state);
+  session.single = { reps, weight, at: session.single?.at ?? nowISO() };
+  markTrained(session);
+  save();
+  if (!fresh) return;
+  pulseGlow();
+  const next = session.reps.findIndex((r) => r === null);
+  if (next !== -1) rest.start(SINGLE_REST, nextLabel(session, next));
+}
 
 // Where a training day sits in the log, for finding the last time an accessory was done before it.
 const here = (index) => [state.blocks.length - 1, ui.week, index];
 
+// The plan for an exercise on a day. The weight set for next time on the session before it (lighter weeks too)
+// replaces the app's (extras.js nextPlan).
 function extraPlan(session, index, exercise) {
   const entry = entryOf(session, exercise.id);
   const variant = entry?.variant ?? defaultVariant(state, exercise);
@@ -885,7 +938,38 @@ function extraPlan(session, index, exercise) {
   const earlier = earlierTimes(state, exercise.id, variant, here(index), true);
   const last = earlier[earlier.length - 1] ?? null;
   const prior = earlier[earlier.length - 2] ?? null;
-  return { entry, variant, last, plan: suggestion(exercise, last, ui.week, state.unit, { prior, sizes: plateSizes(state) }) };
+  const app = suggestion(exercise, last, ui.week, state.unit, { prior, sizes: plateSizes(state) });
+  const mine = earlierTimes(state, exercise.id, variant, here(index)).pop()?.next;
+  return { entry, variant, last, plan: nextPlan(exercise, app, mine, state.unit) };
+}
+
+// What the next time after today starts at, from today's sets as the app would plan it (from the last full session
+// when today is a lighter week), with the lifter's own weight when they set one: { weight, reps, app, mine }, or
+// null while today's sets aren't all logged.
+function nextTime(session, index, e) {
+  const { entry, last } = extraPlan(session, index, e);
+  if (!entry || entry.skipped || !entry.sets.length || !entry.sets.every(Boolean)) return null;
+  const light = isLightWeek(ui.week);
+  const from = light ? last : { sets: entry.sets };
+  const prior = light ? null : last;
+  // After week 8 comes the next block's week 1; before it, the next day of this kind is in a week like this one.
+  const week = ui.week === FINISH_WEEK ? 0 : ui.week;
+  const app = suggestion(e, from, week, state.unit, { prior, sizes: plateSizes(state) });
+  const plan = nextPlan(e, app, entry.next, state.unit);
+  return { weight: plan.weights[0], reps: plan.reps[0], app: app.weights[0], appReps: app.reps[0], mine: entry.next ?? null };
+}
+
+// The line under a finished exercise: where next time starts, and a button to set your own weight.
+function nextLine(session, i, e) {
+  const n = nextTime(session, i, e);
+  if (!n) return '';
+  const unit = isCounted(e) ? ' a side' : n.weight === 0 ? '' : ` ${state.unit}`;
+  const what = n.weight === null ? 'your pick' : `${loadText(e, n.weight)}${unit} × ${n.reps}`;
+  const whose = n.mine === null ? '' : n.app === null || n.app === n.mine ? ', your pick' : `, your pick (the app says ${loadText(e, n.app)})`;
+  return `<div class="next-time">
+    <p class="next-time-text"><span class="next-time-label">Next time</span> ${what}${whose}</p>
+    <button class="btn-quiet" data-action="next-open" data-index="${i}" data-exercise="${e.id}" data-key="next-${i}-${e.id}">${n.mine === null ? 'Set my own' : 'Change'}</button>
+  </div>`;
 }
 
 // The day's record for an exercise, made with the week's number of sets the first time it's needed.
@@ -1038,7 +1122,10 @@ function groupView(session, i, group, open) {
       ${heading}
     </div>
     ${open ? `<div class="extra-body">
-      ${pair ? `<p class="hint">One set of each back to back, then rest ${restText(rest)}.</p>` : ''}
+      ${pair ? `<div class="superset-head">
+        <p class="hint">One set of each back to back, then rest ${restText(rest)}.</p>
+        <button class="btn-quiet" data-action="superset-split" data-exercise="${key}" data-key="superset-split-${i}-${key}">Separate</button>
+      </div>` : ''}
       ${group.map((e) => extraDetail(session, i, e, pair)).join('')}
     </div>` : ''}
   </li>`;
@@ -1162,7 +1249,9 @@ function extraDetail(session, i, e, named) {
   const range = `${planned} × ${e.low}–${e.high}`;
   const fewer = planned < e.sets ? ` instead of ${e.sets}` : '';
   const first = isCounted(e) ? `count the plates on each side you can lift ${e.low}–${e.high} times` : `pick a weight you can lift ${e.low}–${e.high} times`;
-  const note = isLightWeek(ui.week)
+  const note = plan.change === 'mine'
+    ? `${range}. You set ${loadText(e, plan.weights[0])}${isCounted(e) ? ' a side' : ''} for today${last ? `. Last time ${setsText(last.sets, e)}` : ''}.`
+    : isLightWeek(ui.week)
     ? `${lightWeekName()}: ${plural(planned, 'set')}${fewer}${last ? `, repeating last time's ${setsText(last.sets.slice(0, planned), e)}` : ` of ${e.low}–${e.high}`}, so your main lifts stay fresh.`
     : !last ? `${range}. First time: ${first}.`
       : plan.change === 'up' ? `${range}. Last time ${setsText(last.sets, e)}: every set at the top, so go up to ${loadText(e, plan.weights[0])}.`
@@ -1181,9 +1270,11 @@ function extraDetail(session, i, e, named) {
     <p class="extra-note">${note}</p>
     <div class="sets extra-sets" role="group" aria-label="${esc(e.name)} sets">${lights}</div>
     ${plates ? `<p class="extra-plates">${plates}</p>` : ''}
+    ${nextLine(session, i, e)}
     <div class="extra-actions">
       ${count < 20 ? `<button class="btn-quiet" data-action="extra-set-add" ${ids}>Add a set</button>` : ''}
       ${count > 1 ? `<button class="btn-quiet" data-action="extra-set-remove" ${ids}>Remove a set</button>` : ''}
+      ${named ? '' : `<button class="btn-quiet" data-action="superset-open" ${ids} data-key="superset-${i}-${e.id}">Superset</button>`}
       ${logged ? '' : `<button class="btn-quiet" data-action="extra-skip" ${ids} data-key="extra-skip-${i}-${e.id}">Skip today</button>`}
     </div>
   </div>`;
@@ -1193,8 +1284,8 @@ function extraDetail(session, i, e, named) {
 function remaxBody(b, session, i) {
   const lift = liftOf(session);
   const base = attemptBase(b, lift.id, state);
+  const record = trueMax(state, lift.id, b);
   const weights = session.reps.map((_, a) => setWeight(b, session, ui.week, a, state));
-  const fromTest = base !== weekMax(b, lift.id, FINISH_WEEK - 1, state);
   const ramp = warmups(base, weights[0], state.unit, state.round, REMAX_RAMP[lift.id === 'deadlift' ? 'deadlift' : 'lift']);
   const next = session.reps.findIndex((r) => r === null);
   const loading = next === -1 ? null : next;
@@ -1208,7 +1299,7 @@ function remaxBody(b, session, i) {
       ${attemptLight(session, i, a)}
     </li>`).join('');
   return `<div class="session-body">
-    <p class="lift-scheme">Attempts are built from ${fmt(base)}, ${fromTest ? 'the estimate from your week 6 test set' : 'your max'}. Rest ${restText(restSeconds(session, ui.week, 1))} before each attempt.</p>
+    <p class="lift-scheme">Attempts are built from ${fmt(base)}, your true max: the heaviest single you've completed${record?.date ? `, on ${shortDate(record.date)}` : ''}. Test sets don't change it. Rest ${restText(restSeconds(session, ui.week, 1))} before each attempt.</p>
     ${warmupList(session, i, ramp, 'Rest 2–3 minutes between warm-ups.')}
     <ol class="attempts">${attempts}</ol>
     ${loading !== null ? barbell(weights[loading], ATTEMPT_NAMES[loading], liftGraph(b, session, i, GRAPH_BAR_H)) : ''}
@@ -1543,7 +1634,7 @@ function runMoment(plan) {
 const repSpan = (x) => (x.to === null ? `${x.from}+` : x.from === x.to ? String(x.from) : `${x.from}–${x.to}`);
 const bandList = (bands) => `<ol class="band-list" aria-label="Reps on the test set, and the change to the max">${bands
   .map((x) => `<li class="band is-${x.change}"><strong>${repSpan(x)}</strong><span>${x.change === 'hold' ? 'hold' : signed(x.by)}</span></li>`).join('')}</ol>`;
-// Week 6's test before a re-max moves no max: the attempts build from it.
+// Week 6's test before a re-max moves no max, and the attempts build from the true max: it's a check.
 const toAttempts = (b, week) => week !== FIRST_TEST && b.finish === 'remax';
 const testFeeds = (b, week) => (week === FIRST_TEST ? 'Its reps move the max for weeks 4–8:' : b.finish === 'deload' ? "Its reps set next block's max:" : 'What its reps say about the max:');
 
@@ -1564,7 +1655,7 @@ function testGuide(session) {
   if (!isTestSet(session, ui.week, last) || session.reps[last] !== null) return '';
   const { b, bands } = testAim(session);
   return `<section class="test-guide" aria-label="Test set">
-    <p class="hint">Last set all out: as many clean reps as you can.${toAttempts(b, ui.week) ? ' Your re-max attempts build from it.' : ''} ${testFeeds(b, ui.week)}</p>
+    <p class="hint">Last set all out: as many clean reps as you can.${toAttempts(b, ui.week) ? ' Your re-max attempts build from your true max either way.' : ''} ${testFeeds(b, ui.week)}</p>
     ${bandList(bands)}
   </section>`;
 }
@@ -1573,7 +1664,7 @@ function testGuide(session) {
 function testNote(session) {
   const { b, hold, raise, keep } = testAim(session);
   const aim = keep === null ? 'as many as you can'
-    : toAttempts(b, ui.week) ? `your re-max attempts build from it, and ${keep}+ says your max is right`
+    : toAttempts(b, ui.week) ? `${keep}+ says your max is right (your re-max attempts build from your true max either way)`
       : hold && raise ? `${repSpan(hold)} holds your max, ${raise.from}+ raises it`
         : hold ? `${repSpan(hold)} holds your max` : `${raise.from}+ raises your max`;
   return `All out: ${aim}. Count every clean rep you got.`;
@@ -2364,18 +2455,14 @@ function liftsHistory() {
 
 function settingsView() {
   const b = block();
-  const maxRow = (l) => {
-    const moved = maxChanges(state, l.id).find((c) => c.block === state.blocks.length - 1 && c.test);
-    const when = moved?.date ? ` on ${shortDate(moved.date)}` : '';
-    return `<div class="max-row">
+  // Only lifted singles belong here: a test set's estimate moves weeks 4–8 on Train, not these.
+  const maxRow = (l) => `<div class="max-row">
       ${maxField(l, fmt(b.max[l.id]))}
       <label class="date-field">
         <span class="field-note">Set on</span>
         <input class="date-input" name="${l.id}Date" type="date" max="${todayISO()}" value="${b.maxDates?.[l.id] ?? b.started}">
       </label>
-      ${moved ? `<p class="field-note">Your week 3 test set moved it to ${fmt(moved.value)}${when} for weeks 4–8.</p>` : ''}
     </div>`;
-  };
   const roundOptions = ROUNDING[state.unit].map((r) => ({ value: String(r), label: `${fmt(r)} ${state.unit}` }));
   const maxOptions = [{ value: 'false', label: 'Full max' }, { value: 'true', label: '90% training max' }];
   const restOptions = [{ value: 'sound', label: 'Sound' }, { value: 'silent', label: 'Silent' }, { value: 'off', label: 'Off' }];
@@ -2413,7 +2500,7 @@ function settingsView() {
     ${exercisesSection()}
     <section class="setting">
       <h2 class="setting-title">Current maxes</h2>
-      <p class="hint">Fix a typo, or set the day you hit each max. Changes apply to block ${state.blocks.length} right away. Maxes from before you started go in History → Lifts.</p>
+      <p class="hint">Your 1-rep maxes and the day you hit each. Test sets change the weights for weeks 4–8 on Train, not these. Changes apply to block ${state.blocks.length} right away. Maxes from before you started go in History → Lifts.</p>
       <form class="max-form" id="max-form" novalidate>
         ${LIFTS.map(maxRow).join('')}
         <button class="btn" type="submit">Save maxes</button>
@@ -2604,6 +2691,11 @@ function dayStatus({ week, index, session }) {
       if (r !== null) done += 1;
       else left += pace(`lift:${session.lift}`, restSeconds(session, week, s));
     });
+    // A taper day's heavy single counts as one of the lift's sets, unless it was passed over for the work sets.
+    const due = singleDue(session);
+    if (session.single || due) total += 1;
+    if (session.single) done += 1;
+    else if (due) left += pace(`lift:${session.lift}`, SINGLE_REST);
     const groups = dayGroups(state, session);
     for (const e of groups.flat()) {
       const entry = entryOf(session, e.id);
@@ -2614,6 +2706,7 @@ function dayStatus({ week, index, session }) {
       done += logged;
       left += (count - logged) * pace(e.id, e.rest);
     }
+    if (due) return { done, total, left, next: singleLabel(session, true) };
     const lift = session.reps.indexOf(null);
     if (lift !== -1) return { done, total, left, next: nextLabel(session, lift, true) };
     const open = openGroup(session, groups, tapped);
@@ -2711,7 +2804,7 @@ function testNews(session) {
   }
   const last = session.reps.length - 1;
   const estimate = Math.round(estimateMax(setWeight(b, session, ui.week, last, state), session.reps[last]));
-  return `Estimated ${lift.short.toLowerCase()} max: ${estimate}. ${b.finish === 'remax' ? 'Your re-max attempts build from it.' : 'It sets your next block’s max.'}`;
+  return `Estimated ${lift.short.toLowerCase()} max: ${estimate}. ${b.finish === 'remax' ? 'Your re-max attempts still build from your true max.' : 'It sets your next block’s max.'}`;
 }
 
 // ---------- The keypad ----------
@@ -2795,16 +2888,22 @@ function renderPad() {
   if (p.host === 'reps') repGrid.hidden = p.open;
 }
 
+// `set` is a work set or attempt by number, or 'single' for a taper day's heavy single.
 function openReps(index, set) {
   const session = sessionAt(index);
-  const current = session.reps[set];
+  const current = set === 'single' ? null : session.reps[set];
   ui.sheet = { index, set };
   ui.pad = null;
   document.getElementById('reps-weight-field').hidden = true;
   repsSheet.querySelector('.pad').hidden = true;
   repGrid.hidden = false;
-  repGrid.classList.toggle('is-judging', session.kind === 'max');
-  if (session.kind === 'max') {
+  repGrid.classList.toggle('is-judging', session.kind === 'max' || set === 'single');
+  if (set === 'single') {
+    document.getElementById('reps-title').textContent = `${liftOf(session).name}, heavy single`;
+    document.getElementById('reps-note').textContent = `${fmt(singleWeight(block(), session, ui.week, state))} ${state.unit}. Did it go?`;
+    repGrid.innerHTML = [[1, 'Good single'], [0, 'Missed']].map(([n, text]) => `
+      <button class="rep" data-action="reps-pick" data-reps="${n}" aria-pressed="${n === session.single?.reps}">${text}</button>`).join('');
+  } else if (session.kind === 'max') {
     const weight = setWeight(block(), session, ui.week, set, state);
     document.getElementById('reps-title').textContent = `${liftOf(session).name}, ${ATTEMPT_NAMES[set].toLowerCase()}`;
     document.getElementById('reps-note').textContent = `${fmt(weight)} ${state.unit}. Mark a pass as no lift.`;
@@ -2968,12 +3067,70 @@ function openPick(index) {
   const others = state.exercises.filter((e) => !shown.includes(e));
   ui.sheet = { index };
   if (!others.length) return openEditor(null, index);
+  document.getElementById('pick-title').textContent = 'Add an exercise';
+  pickSheet.querySelector('[data-action="exercise-new"]').hidden = false;
   document.getElementById('pick-note').textContent = `Adds it to this ${session.day} only. To have it every week, set its days in Settings.`;
   document.getElementById('pick-list').innerHTML = others.map((e) => `
     <button class="index-row" data-action="extra-pick" data-exercise="${e.id}">${picHTML(e)}<span class="index-text">
       <span class="index-name">${esc(e.name)}</span><span class="index-meta">${e.sets} × ${e.low}–${e.high}${isPaused(e) ? '. On a break' : ''}</span>
     </span></button>`).join('');
   pickSheet.showModal();
+}
+
+// Picks the exercise to superset with `id`: the day's others that aren't in a superset already. The pairing is the
+// exercises' own (extras.js setLink), so it holds on every day that has both until it's separated.
+function openSupersetPick(index, id) {
+  const session = sessionAt(index);
+  const e = exerciseById(id);
+  const others = dayGroups(state, session).filter((g) => g.length === 1 && g[0] !== e).map((g) => g[0]);
+  if (!others.length) return toast(`Nothing else on ${session.day} to superset ${e.name} with.`);
+  ui.sheet = { index, superset: id };
+  document.getElementById('pick-title').textContent = `Superset with ${e.name}`;
+  pickSheet.querySelector('[data-action="exercise-new"]').hidden = true;
+  document.getElementById('pick-note').textContent = `One set of each back to back, ${e.name} first, then rest. It stays a superset on every day you do both, until you separate them.`;
+  document.getElementById('pick-list').innerHTML = others.map((x) => {
+    const entry = entryOf(session, x.id);
+    const meta = entry?.skipped ? 'Skipped today' : entry?.sets.some(Boolean) ? `${entry.sets.filter(Boolean).length} of ${entry.sets.length} sets done today` : `${plannedSets(x, ui.week)} × ${x.low}–${x.high}`;
+    return `<button class="index-row" data-action="superset-pick" data-exercise="${x.id}">${picHTML(x)}<span class="index-text">
+      <span class="index-name">${esc(x.name)}</span><span class="index-meta">${meta}</span>
+    </span></button>`;
+  }).join('');
+  pickSheet.showModal();
+}
+
+// Next time's starting weight for an accessory finished today, on the keypad: the app's pick to start from, and
+// Use the app's to drop your own.
+function openNext(index, id) {
+  const session = sessionAt(index);
+  const e = exerciseById(id);
+  const n = nextTime(session, index, e);
+  if (!n) return;
+  const plates = isCounted(e);
+  const app = n.app === null ? '' : `The app's pick from today's sets is ${loadText(e, n.app)}${plates ? ' a side' : n.app === 0 ? '' : ` ${state.unit}`} × ${n.appReps}. `;
+  ui.sheet = { next: { index, exercise: id } };
+  document.getElementById('weight-title').textContent = `${e.name}, next time`;
+  document.getElementById('weight-note').textContent = `${app}Set the weight you want to start with next time${plates ? ', in plates a side' : ' (0 for body weight)'}.`;
+  document.getElementById('weight-label').textContent = plates ? 'Plates a side' : 'Weight';
+  const reset = weightSheet.querySelector('[data-action="weight-reset"]');
+  reset.textContent = "Use the app's";
+  reset.hidden = n.mine === null;
+  startPad('weight', n.weight, { step: e.step, plates });
+  renderPad();
+  weightSheet.showModal();
+}
+
+// Keeps (or with null, drops) the weight set for next time on today's entry, where the next plan finds it.
+function saveNext(value) {
+  const { index, exercise } = ui.sheet.next;
+  const e = exerciseById(exercise);
+  const entry = entryOf(sessionAt(index), exercise);
+  if (!entry) return weightSheet.close();
+  if (value === null) delete entry.next;
+  else entry.next = value;
+  save();
+  weightSheet.close();
+  render();
+  toast(value === null ? `${e.name}: next time follows the app again.` : `${e.name}: next time starts at ${loadText(e, value)}${isCounted(e) ? ' a side' : value === 0 ? '' : ` ${state.unit}`}.`);
 }
 
 // A max from before the app: `index` is its place in state.pastMaxes, or null to add one for the lift shown.
@@ -3066,7 +3223,9 @@ function openWeight(index, attempt) {
     ? `Target ${fmt(target)} ${state.unit}. Change it if you loaded something different.`
     : `Suggested ${fmt(target)} ${state.unit}. Change it to the weight you'll take.`;
   document.getElementById('weight-label').textContent = 'Weight on the bar';
-  weightSheet.querySelector('[data-action="weight-reset"]').hidden = false;
+  const reset = weightSheet.querySelector('[data-action="weight-reset"]');
+  reset.textContent = 'Use target';
+  reset.hidden = false;
   startPad('weight', current ?? target, { step: state.round });
   renderPad();
   weightSheet.showModal();
@@ -3412,7 +3571,10 @@ const ACTIONS = {
     }
     save();
     render();
-    if (rests) rest.start(warmupRest(session), nextLabel(session, 0));
+    if (rests) {
+      const { seconds, label } = warmupRest(session);
+      rest.start(seconds, label);
+    }
     if (starts) toast('Workout started.');
   },
   'bodyweight-open'() {
@@ -3452,6 +3614,16 @@ const ACTIONS = {
     ui.open = i;
     render();
   },
+  // A taper day's heavy single: one tap logs it as a good single, and a tap on a logged one asks good or missed.
+  async single(el) {
+    rest.prime();
+    const index = Number(el.dataset.index);
+    const session = sessionAt(index);
+    if (!(await okToStart(index))) return;
+    if (session.single) return openReps(index, 'single');
+    logSingle(session, 1);
+    render();
+  },
   async set(el) {
     rest.prime();
     const index = Number(el.dataset.index);
@@ -3489,6 +3661,11 @@ const ACTIONS = {
     }
     const session = sessionAt(ui.sheet.index);
     const reps = Number(el.dataset.reps);
+    if (ui.sheet.set === 'single') {
+      logSingle(session, reps);
+      repsSheet.close();
+      return render();
+    }
     // The record going in, to see whether a good re-max lift beats it. Only a re-max single can; a lift already
     // counted (judged good before) is in the record going in, so re-judging it never sets the moment off again.
     const record = session.kind === 'max' ? liftRecord(state, session.lift) : null;
@@ -3503,6 +3680,7 @@ const ACTIONS = {
   },
   'reps-clear'() {
     if (ui.sheet.exercise) logExtra(ui.sheet.index, exerciseById(ui.sheet.exercise), ui.sheet.set, null);
+    else if (ui.sheet.set === 'single') logSingle(sessionAt(ui.sheet.index), null);
     else logSet(sessionAt(ui.sheet.index), ui.sheet.set, null);
     repsSheet.close();
     render();
@@ -3517,6 +3695,7 @@ const ACTIONS = {
     openWeight(Number(el.dataset.index), el.dataset.attempt === undefined ? undefined : Number(el.dataset.attempt));
   },
   'weight-reset'() {
+    if (ui.sheet.next) return saveNext(null);
     saveWeight(null);
   },
   // A tap on the weight brings the keys up (in the set sheet) and selects the number, so typing starts over.
@@ -3539,6 +3718,8 @@ const ACTIONS = {
   'pad-done'() {
     const v = padValue();
     if (ui.pad.host === 'weight') {
+      // Next time's weight can be body weight (0); a bar or body weight can't.
+      if (ui.sheet.next) return v === null ? toast('Enter the weight first. Use 0 for body weight.') : saveNext(v);
       // Checked after rounding: a weight that rounds to 0 would make the saved log fail its check on the next load.
       if (!(v > 0)) return toast('Enter a weight above 0.');
       if (ui.sheet.bodyweight) return saveBodyweight(v);
@@ -3722,6 +3903,34 @@ const ACTIONS = {
     save();
     pickSheet.close();
     render();
+  },
+  'superset-open'(el) {
+    openSupersetPick(Number(el.dataset.index), el.dataset.exercise);
+  },
+  // Pairs the exercise the sheet was opened from (done first) with the one picked, on every day that has both.
+  'superset-pick'(el) {
+    const first = exerciseById(ui.sheet.superset);
+    const second = exerciseById(el.dataset.exercise);
+    if (!first || !second) return pickSheet.close();
+    setLink(state, first, second);
+    ui.extraOpen = first.id;
+    save();
+    pickSheet.close();
+    render();
+    toast(`${first.name} + ${second.name} is a superset now, on every day you do both. Separate, inside it, splits them.`);
+  },
+  'superset-split'(el) {
+    const e = exerciseById(el.dataset.exercise);
+    const partner = e && (exerciseById(e.link) ?? state.exercises.find((x) => x.link === e.id));
+    if (!e || !partner) return;
+    setLink(state, e, null);
+    ui.extraOpen = e.id;
+    save();
+    render();
+    toast(`${e.name} and ${partner.name} are separate again.`);
+  },
+  'next-open'(el) {
+    openNext(Number(el.dataset.index), el.dataset.exercise);
   },
   'exercise-new'() {
     openEditor(null, pickSheet.open ? ui.sheet.index : null);

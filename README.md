@@ -33,7 +33,12 @@ weight. On a re-max day it sits beside the bar under the attempts. Logging a set
 Each day's warm-up is a list to tick off: the empty bar, then the steps up to the working weight (or the re-max
 opener, or the taper week's heavy single), each with its plates a side. The first tick on the day being trained
 starts the workout clock, like **Start workout**, and ticking the last step starts the rest timer before the first
-set (or the opener): the first set's rest, or 3 minutes after the taper week's heavy single.
+set (or the opener, or the heavy single).
+
+In the taper week (7), Monday to Wednesday's heavy single is the first of the lift's buttons, set off by a line
+with its weight under it, and the bar shows its plates until it's done. One tap logs it as a good single and
+starts 3 minutes of rest before the first set; tap it again to mark it missed. Logging a work set first passes it
+over. Days logged before this change, with the single ticked as the warm-up's last step, show it logged.
 
 Once every day of a week is done or skipped, a card at the top of Train sums it up: days trained, sets, volume,
 time from Start to End workout, new accessory bests, and each day's top set marked with
@@ -100,9 +105,10 @@ the sets; the rep picker and the rest before it say the same.
 - Skipped days don't count for or against you. The review screen lets you change any suggested max.
 
 **Re-max day**: warm up to two singles (80%, 87%; deadlift only 80%), then an opener at 91%, a
-second at 96% and a third around 100–103% depending on how the second moved. Attempts build from the
-week 6 estimate when there is one. Each attempt is marked good lift or no lift, and its weight can
-be changed.
+second at 96% and a third around 100–103% depending on how the second moved. Attempts build from your
+true max: the heaviest single you've completed before this re-max (an earlier max, the first max you
+entered, or a good re-max attempt). Test sets never change it, up or down. Each attempt is marked good
+lift or no lift, and its weight can be changed.
 
 ## Rest timer
 
@@ -168,6 +174,14 @@ arrows put a day's exercises in the order you do them.
   it back.
 - **Add a set** and **Remove a set** change today's sets only. Remove takes off the last set not
   done yet, or asks before removing a logged one.
+- **Superset** inside an exercise pairs it with another of the day's exercises, picked from a list:
+  one set of each back to back, it first, then the rest. The pair holds on every day you do both,
+  until **Separate** inside the superset splits it. The exercise editor in Settings pairs them too.
+- **Next time**: once every set of an exercise is logged, a line under it says where next time starts,
+  from today's sets as the app plans it. **Set my own** puts in your own weight (0 for body weight, plates
+  a side for one counted in plates); next time every set starts at it, from the bottom of the rep range
+  when it's heavier than the app's pick. **Use the app's** drops it. It applies to that exercise and
+  variant the next time only, light weeks included.
 - Exercises with variants (e.g. *Dumbbell, Machine*) have a switch; each variant keeps its own
   numbers, and the one you used last comes up next time.
 - Double progression: each set is prefilled from last time with one more rep, until every set

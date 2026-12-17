@@ -206,7 +206,8 @@ export function finishExtras(state, session) {
 }
 
 // Every logged appearance of one exercise, oldest first: imported workouts, then the blocks in order.
-// `at` is [block, week, session] for logs made in the app, so "last time" can be found from any day.
+// `at` is [block, week, session] for logs made in the app, so "last time" can be found from any day. `next` is the
+// weight the lifter set for the time after that one, when they set one (see nextPlan).
 export function exerciseHistory(state, id) {
   const out = [];
   for (const w of state.imported ?? []) {
@@ -214,10 +215,25 @@ export function exerciseHistory(state, id) {
   }
   state.blocks.forEach((b, bi) => b.log.forEach((week, wi) => week.forEach((s, si) => {
     for (const x of s.extras ?? []) {
-      if (x.exercise === id && done(x)) out.push({ date: s.date ?? null, variant: x.variant, sets: x.sets.filter(Boolean), at: [bi, wi, si] });
+      if (x.exercise !== id || !done(x)) continue;
+      out.push({ date: s.date ?? null, variant: x.variant, sets: x.sets.filter(Boolean), at: [bi, wi, si], ...(x.next !== undefined ? { next: x.next } : {}) });
     }
   })));
   return out;
+}
+
+// The plan with the lifter's own weight for this time, set on the last time (`entry.next`): every planned set at that
+// weight. At the weight the app would have picked, its reps stay; heavier, they start again from the bottom of the
+// range; lighter, they keep the app's aim. `change` 'mine' marks it. Without one, the plan as it was.
+export function nextPlan(exercise, plan, weight, unit = 'lb') {
+  if (typeof weight !== 'number') return plan;
+  const was = plan.weights[0];
+  const heavier = was === null || weightOf(exercise, weight, unit) > weightOf(exercise, was, unit);
+  return {
+    weights: plan.weights.map(() => weight),
+    reps: heavier && weight !== was ? plan.reps.map(() => exercise.low) : plan.reps,
+    change: 'mine',
+  };
 }
 
 const before = (at, here) => !at || at[0] < here[0] || (at[0] === here[0] && (at[1] < here[1] || (at[1] === here[1] && at[2] < here[2])));
@@ -562,7 +578,17 @@ const cleanSet = (s) => (s && s.at !== undefined && !isTime(s.at) ? { weight: s.
 const validEntry = (x) => Boolean(x) && typeof x.exercise === 'string' && (x.variant === null || text(x.variant, 40)) &&
   typeof x.skipped === 'boolean' && Array.isArray(x.sets) && x.sets.length <= 20 && x.sets.every(validSet);
 
-const cleanEntries = (list) => list.filter(validEntry).map((x) => ({ ...x, sets: x.sets.map(cleanSet) }));
+// The weight set for next time (nextPlan) stays only as a number the set sheet could have taken.
+const cleanNext = (x) => {
+  if (x.next !== undefined && !(typeof x.next === 'number' && x.next >= 0 && x.next < 5000)) delete x.next;
+  return x;
+};
+
+const cleanEntries = (list) => list.filter(validEntry).map((x) => cleanNext({ ...x, sets: x.sets.map(cleanSet) }));
+
+// The taper's heavy single (logic.js singleWeight): good (1) or missed (0), at a weight, logged at a time.
+const validSingle = (s) => Boolean(s) && typeof s === 'object' && int(s.reps, 0, 1) && validMax(s.weight) &&
+  (s.at === undefined || isTime(s.at));
 
 // A day's timing: when it started and ended, when each main-lift set was logged (one slot per set), and when each
 // warm-up step was ticked off (one slot per step, in order).
@@ -608,6 +634,7 @@ export function cleanExtras(state) {
         if (s.date !== undefined && !isDate(s.date)) delete s.date;
         // Heavy days used to be marked easy, smooth or a grind; the test sets check the max now.
         delete s.feel;
+        if (s.single !== undefined && !validSingle(s.single)) delete s.single;
         cleanTiming(s);
       }
     }

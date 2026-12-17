@@ -5,7 +5,7 @@ import {
   newExercise, dayExtras, dayGroups, setLink, supersetOrder, ensureEntry, entryOf, exerciseHistory, lastTime, earlierTimes,
   defaultVariant, suggestion, sessionBest, records, logBodyweight, cleanExtras, finishExtras, plannedSets, isNewBest, muscleSets,
   isCounted, countedPlates, weightOf, loadOf, looksCounted, countInPlates, workoutTime, timedSessions, partTimes, exercisesByDay, moveExercise,
-  learnOrder, muscleOutlook, skipConcern, skipStreak, dropOffers,
+  learnOrder, muscleOutlook, skipConcern, skipStreak, dropOffers, nextPlan,
 } from '../extras.js';
 
 const MAX = { squat: 385, bench: 315, deadlift: 455 };
@@ -529,4 +529,46 @@ test('warm-up ticks and the plates owned are kept when they check out, and an ol
     assert.equal(bad.blocks[0].log[0][3].feel, undefined);
     assert.equal(bad.blocks[0].log[0][3].reps.length, 3);
   }
+});
+
+test('a weight set for next time replaces the plan from the session it was set on', () => {
+  const { state, press, b } = setup();
+  const mon = ensureEntry(b.log[0][0], press, 'Dumbbell');
+  mon.sets = [{ weight: 50, reps: 10 }, { weight: 50, reps: 9 }, { weight: 50, reps: 9 }];
+  const app = suggestion(press, lastTime(state, press.id, 'Dumbbell', [0, 0, 3]));
+  assert.deepEqual(app.weights, [50, 50, 50]);
+  assert.deepEqual(nextPlan(press, app, undefined), app); // none set: the app's plan
+  mon.next = 55;
+  const last = lastTime(state, press.id, 'Dumbbell', [0, 0, 3]);
+  assert.equal(last.next, 55);
+  // Heavier: every set at it, back to the bottom of the range.
+  assert.deepEqual(nextPlan(press, app, last.next), { weights: [55, 55, 55], reps: [8, 8, 8], change: 'mine' });
+  // The app's own weight keeps its reps; lighter keeps its aim.
+  assert.deepEqual(nextPlan(press, app, 50).reps, app.reps);
+  assert.deepEqual(nextPlan(press, app, 45), { weights: [45, 45, 45], reps: app.reps, change: 'mine' });
+  // First time, with nothing to go on, any weight starts from the bottom.
+  assert.deepEqual(nextPlan(press, suggestion(press, null), 40), { weights: [40, 40, 40], reps: [8, 8, 8], change: 'mine' });
+  // Only the next time: a later session without one plans as usual.
+  ensureEntry(b.log[0][3], press, 'Dumbbell').sets = [{ weight: 55, reps: 8 }, { weight: 55, reps: 8 }, { weight: 55, reps: 8 }];
+  assert.equal(lastTime(state, press.id, 'Dumbbell', [0, 1, 0]).next, undefined);
+  // Another variant doesn't take it.
+  assert.equal(lastTime(state, press.id, 'Machine', [0, 0, 3]), null);
+});
+
+test("next time's weight and the heavy single are kept when they check out", () => {
+  const { state, press, b } = setup();
+  const entry = ensureEntry(b.log[0][0], press, 'Dumbbell');
+  entry.sets = [{ weight: 50, reps: 10 }, null, null];
+  entry.next = 55;
+  const thu = ensureEntry(b.log[0][3], press, 'Dumbbell');
+  thu.next = 'heavy';
+  b.log[6][0].single = { reps: 1, weight: 285, at: '2026-12-14T17:46:36.758Z' };
+  b.log[6][1].single = { reps: 2, weight: 345 };
+  b.log[6][2].single = { reps: 0, weight: 410 };
+  const clean = cleanExtras(JSON.parse(JSON.stringify(state)));
+  assert.equal(entryOf(clean.blocks[0].log[0][0], press.id).next, 55);
+  assert.equal(entryOf(clean.blocks[0].log[0][3], press.id).next, undefined);
+  assert.deepEqual(clean.blocks[0].log[6][0].single, { reps: 1, weight: 285, at: '2026-12-14T17:46:36.758Z' });
+  assert.equal(clean.blocks[0].log[6][1].single, undefined);
+  assert.deepEqual(clean.blocks[0].log[6][2].single, { reps: 0, weight: 410 });
 });
